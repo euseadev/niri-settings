@@ -1,0 +1,15 @@
+[shell]
+polkit_agent = true
+settings_window_translucent = true
+
+[shell.panel]
+transparency_mode = "glass"
+border_color = "#FFFFFF70"
+control_center_placement = "floating"
+
+[theme]
+shell_mode = "light"
+
+# wraith-deck shows its own Spotify volume popup (with a bar) for the W1 knob
+[osd.kinds]
+media_volume = false

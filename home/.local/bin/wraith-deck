@@ -1,0 +1,595 @@
+#!/usr/bin/python3 -I
+"""Wraith W1 Control Center: physical buttons run actions.
+
+MACRO = toggle Discord's own Deafen, START = Spotify play
+(opens Spotify first if it is closed), START twice = next track,
+STOP = Spotify pause, STOP twice = quit Spotify
+KNOB click = switch between system, Spotify and Discord volume (only those
+that are running), KNOB turn = change it
+KNOB double click = gather all Claude sessions in a grid on one workspace
+
+wraith-deck            listen for hub buttons (run by wraith-deck.service)
+wraith-deck deafen     toggle deafen once
+wraith-deck play|pause|next|quit control Spotify once
+wraith-deck grid       arrange the Claude session windows once
+wraith-deck status     print whether Discord is deafened
+"""
+import fcntl, glob, json, os, re, select, subprocess, sys, threading, time
+
+DEVICE = "0000093A:0000522C"
+STATUS_INTERFACE = bytes.fromhex("0605ff")  # vendor usage page 0xFF05
+REPORT_ID = 0x09
+BUTTONS = {0x80: "MACRO", 0x01: "START", 0x00: "STOP",
+           0x08: "KNOB_RIGHT", 0x04: "KNOB_LEFT", 0x10: "KNOB_CLICK"}
+DEBOUNCE = {"START": 0.1, "STOP": 0.1, "KNOB_RIGHT": 0, "KNOB_LEFT": 0, "KNOB_CLICK": 0.15}  # short, so a quick double press is not swallowed
+DEFAULT_DEBOUNCE = 0.4
+DOUBLE_PRESS = 1.0
+# The dock can send a false STOP 30-50 ms before the first knob step.
+# Hold each STOP this long and drop it if a knob event follows.
+STOP_HOLD = 0.12
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def bus(*args):
+    out = subprocess.run(["busctl", "--user", "--timeout=3", "--json=short", *args],
+                         capture_output=True, text=True, timeout=5)
+    if out.returncode:
+        raise RuntimeError(out.stderr.strip() or "busctl failed")
+    return json.loads(out.stdout) if out.stdout.strip() else None
+
+
+def discord_tray():
+    items = bus("get-property", "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems")["data"]
+    for item in items:
+        m = re.match(r"(org\.kde\.StatusNotifierItem-(\d+)-\d+)", item)
+        if not m:
+            continue
+        try:
+            cmd = open(f"/proc/{m[2]}/cmdline").read().split("\0")[0]
+        except OSError:
+            continue
+        if "discord" in os.path.basename(cmd).lower():
+            return m[1]
+    raise RuntimeError("Discord tray icon not found (is Discord running?)")
+
+
+def deafen_item():
+    """Menu ids change whenever Discord rebuilds the menu, so look it up each time."""
+    name = discord_tray()
+    root = bus("call", "--", name, "/MenuBar", "com.canonical.dbusmenu",
+               "GetLayout", "iias", "0", "-1", "0")["data"][1]
+    checks = [c["data"] for c in root[2] if "toggle-type" in c["data"][1]]
+    for c in checks:
+        if c[1]["label"]["data"] == "Deafen":
+            break
+    else:  # translated client: the two checkmarks are Mute, Deafen
+        if len(checks) != 2:
+            raise RuntimeError("Deafen not found in Discord's tray menu")
+        c = checks[1]
+    return name, c[0], c[1]["toggle-state"]["data"] == 1
+
+
+def toggle_deafen():
+    name, item, was = deafen_item()
+    bus("call", "--", name, "/MenuBar", "com.canonical.dbusmenu",
+        "Event", "isvu", str(item), "clicked", "i", "0", "0")
+    log(f"deafen: {'on' if was else 'off'} -> {'off' if was else 'on'}")
+
+
+SPOTIFY = "org.mpris.MediaPlayer2.spotify"
+PLAYER = ("/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
+START_TIMEOUT = 60
+starting = threading.Lock()
+cancel = threading.Event()
+
+
+def spotify(method):
+    bus("call", SPOTIFY, *PLAYER, method)
+    log("spotify:", method)
+
+
+def spotify_status():
+    """Playing / Paused / Stopped, or None while Spotify is not running."""
+    try:
+        return bus("get-property", SPOTIFY, *PLAYER, "PlaybackStatus")["data"]
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return None
+
+
+WORKSPACE = "wraith-spotify"  # matched by a window-rule in niri's cfg/rules.kdl
+
+
+def niri(*args):
+    env = dict(os.environ)
+    if not os.path.exists(env.get("NIRI_SOCKET", "")):
+        socks = glob.glob(f"/run/user/{os.getuid()}/niri.*.sock")
+        if socks:
+            env["NIRI_SOCKET"] = max(socks, key=os.path.getmtime)
+    out = subprocess.run(["niri", "msg", "--json", *args], env=env, check=True,
+                         capture_output=True, text=True, timeout=5).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def spotify_window():
+    return any("spotify" in (w["app_id"] or "").lower() for w in niri("windows"))
+
+
+def open_spotify():
+    """Open Spotify on the empty workspace at the bottom, without leaving the current one."""
+    named = False
+    try:
+        spaces = niri("workspaces")
+        output = next(w["output"] for w in spaces if w["is_focused"])
+        last = max((w for w in spaces if w["output"] == output), key=lambda w: w["idx"])
+        if last["active_window_id"] is None and not last["name"]:
+            niri("action", "set-workspace-name", "--workspace", str(last["idx"]), WORKSPACE)
+            named = True
+    except Exception as e:
+        log("niri:", e)  # still open Spotify, just not in the background
+    try:
+        # own unit, so restarting wraith-deck does not close Spotify
+        subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
+                        "flatpak", "run", "com.spotify.Client"], check=True, timeout=10)
+        end = time.monotonic() + 20
+        while named and time.monotonic() < end and not spotify_window():
+            time.sleep(0.2)
+    finally:
+        if named:
+            niri("action", "unset-workspace-name", WORKSPACE)
+
+
+def play():
+    """Resume playback; if Spotify is closed, open it and resume when it is ready."""
+    if not starting.acquire(blocking=False):
+        return  # already opening
+    try:
+        cancel.clear()
+        if spotify_status() is not None:
+            spotify("Play")
+            return
+        log("spotify: opening")
+        open_spotify()
+        end = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < end and not cancel.wait(1):
+            status = spotify_status()
+            if status == "Playing":
+                # done: any later pause is the user's, never undo it
+                log("spotify: playing")
+                return
+            if status:  # early Play calls are ignored until the player has loaded
+                try:
+                    spotify("Play")
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    pass
+        log("spotify:", "start cancelled" if cancel.is_set() else "did not start playing")
+    except Exception as e:
+        log("error:", e)
+    finally:
+        starting.release()
+
+
+last_start = -DOUBLE_PRESS
+
+
+def start_pressed():
+    """First press plays, each quick press after it skips to the next track."""
+    global last_start
+    now = time.monotonic()
+    again = now - last_start <= DOUBLE_PRESS
+    last_start = now
+    if not again:
+        threading.Thread(target=play, daemon=True).start()
+    elif not starting.locked() and spotify_status() is not None:
+        spotify("Next")  # while Spotify is still opening, extra presses do nothing
+
+
+def pause():
+    cancel.set()
+    spotify("Pause")
+
+
+def quit_spotify():
+    cancel.set()
+    if spotify_status() is None:
+        log("spotify: not running")
+        return
+    bus("call", SPOTIFY, PLAYER[0], "org.mpris.MediaPlayer2", "Quit")
+    log("spotify: quit")
+
+
+last_stop = -DOUBLE_PRESS
+
+
+def stop_pressed():
+    global last_stop
+    now = time.monotonic()
+    if now - last_stop <= DOUBLE_PRESS:
+        last_stop = -DOUBLE_PRESS
+        quit_spotify()
+    else:
+        last_stop = now
+        pause()
+
+
+SINK = "@DEFAULT_AUDIO_SINK@"
+SPOTIFY_STEP = 0.05
+DISCORD_STEP = 5
+LOGOS = {"spotify": "brand-spotify-filled", "discord": "brand-discord-filled"}
+knob_profile = "system"
+
+
+def noctalia(*args):
+    subprocess.run(["noctalia", "msg", *args], check=True, capture_output=True, timeout=5)
+
+
+def spotify_volume(change=0.0):
+    now = bus("get-property", SPOTIFY, *PLAYER, "Volume")["data"]
+    new = min(1.0, max(0.0, now + change))
+    if change:
+        bus("set-property", SPOTIFY, *PLAYER, "Volume", "d", f"{new:.3f}")
+    return new
+
+
+def discord_streams():
+    """Discord's playback streams. They exist only while it plays sound, e.g. in a call."""
+    out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], check=True,
+                         capture_output=True, text=True, timeout=5,
+                         env={**os.environ, "LC_ALL": "C"}).stdout
+    return [s for s in json.loads(out)
+            if any(str(s["properties"].get(k, "")).lower().startswith("discord")
+                   for k in ("application.process.binary", "application.name"))]
+
+
+def discord_volume(streams, change=0):
+    """Change in percent; every Discord stream gets the same level."""
+    now = max(int(c["value_percent"].rstrip("%"))
+              for s in streams for c in s["volume"].values())
+    new = min(100, max(0, now + change))
+    if change:
+        for s in streams:
+            subprocess.run(["pactl", "set-sink-input-volume", str(s["index"]), f"{new}%"],
+                           check=True, timeout=5)
+    return new / 100
+
+
+def system_volume():
+    out = subprocess.run(["wpctl", "get-volume", SINK], check=True, timeout=5,
+                         capture_output=True, text=True).stdout
+    return float(out.split()[1])
+
+
+def show_level(level):
+    """The same popup for every profile: icon, bar, percent."""
+    percent = f"{round(level * 100)}%"
+    if knob_profile in LOGOS:
+        noctalia("osd-show", json.dumps(
+            {"icon": LOGOS[knob_profile], "value": percent, "progress": round(level, 3)}))
+    else:
+        noctalia("volume-osd", percent)
+
+
+GRID_WORKSPACE = "wraith-claude"  # temporary name, only while arranging
+DOUBLE_CLICK = 0.4  # real double clicks measured 0.16-0.34 s
+arranging = threading.Lock()
+
+
+def claude_windows():
+    """Ids of windows that have a running claude process below them, oldest first."""
+    parent, claude = {}, []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            stat = open(d + "/stat").read()
+        except OSError:
+            continue
+        pid = int(d[6:])
+        parent[pid] = int(stat.rpartition(")")[2].split()[1])
+        if stat[stat.index("(") + 1:stat.rindex(")")] == "claude":
+            claude.append(pid)
+    by_pid = {}
+    for w in niri("windows"):
+        by_pid.setdefault(w["pid"], []).append(w["id"])
+    found = set()
+    for pid in claude:
+        while pid > 1 and pid not in by_pid:
+            pid = parent.get(pid, 0)
+        found.update(by_pid.get(pid, []))
+    return sorted(found)
+
+
+def act(*args):
+    niri("action", *args)
+    time.sleep(0.04)  # let niri refresh the layout before the next query
+
+
+def grid_columns(ids):
+    """Current columns of these windows, left to right, each top to bottom."""
+    columns = {}
+    for w in niri("windows"):
+        if w["id"] in ids:
+            col, row = w["layout"]["pos_in_scrolling_layout"]
+            columns.setdefault(col, []).append((row, w["id"]))
+    return [[i for _, i in sorted(columns[c])] for c in sorted(columns)]
+
+
+def arrange_claude():
+    ids = claude_windows()
+    if not ids:
+        log("grid: no Claude windows")
+        return
+    windows = niri("windows")
+    focused = next((w["id"] for w in windows if w["is_focused"]), None)
+
+    # reuse a workspace that holds only Claude windows, else the empty one at the bottom
+    holds = {}
+    for w in windows:
+        holds.setdefault(w["workspace_id"], set()).add(w["id"])
+    spaces = niri("workspaces")
+    output = next(w["output"] for w in spaces if w["is_focused"])
+    spaces = [w for w in spaces if w["output"] == output]
+    own = [w for w in spaces if holds.get(w["id"]) and holds[w["id"]] <= set(ids)]
+    target = max(own, key=lambda w: len(holds[w["id"]])) if own else \
+        max(spaces, key=lambda w: w["idx"])
+    name = target["name"] or GRID_WORKSPACE
+    if not target["name"]:
+        act("set-workspace-name", "--workspace", str(target["idx"]), name)
+    try:
+        for w in windows:
+            if w["id"] in ids:
+                if w["workspace_id"] != target["id"]:
+                    act("move-window-to-workspace", "--window-id", str(w["id"]),
+                        "--focus", "false", name)
+                if w["is_floating"]:
+                    act("move-window-to-tiling", "--id", str(w["id"]))
+        # one window per column first, then stack them
+        for _ in range(3 * len(ids)):
+            stacked = next((c for c in grid_columns(ids) if len(c) > 1), None)
+            if not stacked:
+                break
+            act("consume-or-expel-window-right", "--id", str(stacked[-1]))
+        n = len(ids)
+        cols = n if n <= 3 else 2 if n == 4 else 3 if n <= 9 else 4
+        sizes = [n // cols + (i < n % cols) for i in range(cols)]
+        order = [c[0] for c in grid_columns(ids)]
+        first, at = [], 0
+        for size in sizes:
+            first.append(order[at])
+            for i in order[at + 1:at + size]:
+                act("consume-or-expel-window-left", "--id", str(i))
+            at += size
+        for i in first:
+            act("set-window-width", "--id", str(i), f"{100 / cols:.4f}%")
+        for i in ids:
+            act("reset-window-height", "--id", str(i))
+        act("focus-window", "--id", str(order[-1]))
+        act("focus-window", "--id", str(order[0]))
+        if focused in ids:
+            act("focus-window", "--id", str(focused))
+    finally:
+        if not target["name"]:
+            act("unset-workspace-name", name)
+    log(f"grid: {n} windows in {cols} columns")
+
+
+def grid():
+    if not arranging.acquire(blocking=False):
+        return
+    try:
+        arrange_claude()
+    except Exception as e:
+        log("grid error:", e)
+    finally:
+        arranging.release()
+
+
+last_click = (0.0, "system")
+
+
+def knob_click():
+    global knob_profile, last_click
+    now = time.monotonic()
+    if now - last_click[0] <= DOUBLE_CLICK:
+        knob_profile = last_click[1]  # undo the first click's profile switch
+        last_click = (0.0, knob_profile)
+        threading.Thread(target=grid, daemon=True).start()
+        return
+    last_click = (now, knob_profile)
+    order = ("system", "spotify", "discord")
+    for name in order[order.index(knob_profile) + 1:]:
+        level = profile_level(name)
+        if level is not None:
+            break
+    else:
+        name, level = "system", system_volume()
+    if name != knob_profile:
+        knob_profile = name
+        log("knob profile:", name)
+    show_level(level)
+
+
+def profile_level(name, direction=0):
+    """Volume of an app after an optional step, or None while the app has no sound."""
+    if name == "spotify" and spotify_status() is not None:
+        return spotify_volume(direction * SPOTIFY_STEP)
+    if name == "discord":
+        streams = discord_streams()
+        if streams:
+            return discord_volume(streams, direction * DISCORD_STEP)
+    return None
+
+
+def knob_turn(direction):
+    global knob_profile
+    if knob_profile != "system":
+        level = profile_level(knob_profile, direction)
+        if level is not None:
+            show_level(level)
+            return
+        knob_profile = "system"  # the app was closed, or the call ended
+    # wpctl rather than noctalia's volume-up/down: those lose steps on fast turns
+    subprocess.run(["wpctl", "set-volume", "-l", "1.0", SINK,
+                    "5%+" if direction > 0 else "5%-"], check=True, timeout=5)
+    show_level(system_volume())
+
+
+ACTIONS = {
+    "KNOB_CLICK": knob_click,
+    "KNOB_RIGHT": lambda: knob_turn(1),
+    "KNOB_LEFT": lambda: knob_turn(-1),
+    "MACRO": toggle_deafen,
+    "START": start_pressed,
+    "STOP": stop_pressed,
+}
+
+
+# Read by the local/wraith_mouse bar plugin.
+BATTERY_FILE = f"/run/user/{os.getuid()}/wraith-deck.json"
+LOW_BATTERY = 20
+battery = None  # {"level", "charging", "warned"}
+
+
+def battery_report(status):
+    """Every report carries the mouse battery: bit 7 = charging, the rest = percent."""
+    global battery
+    level, charging = min(status & 0x7F, 100), bool(status & 0x80)
+    if not level and not charging:
+        return  # a mouse at 0 % cannot report; this is "unknown"
+    if battery is None:
+        try:
+            battery = json.load(open(BATTERY_FILE))  # keep "warned" over a restart
+        except (OSError, ValueError):
+            battery = {}
+    warned = battery.get("warned", False) and not charging and level < LOW_BATTERY + 5
+    low = level <= LOW_BATTERY and not charging
+    new = {"level": level, "charging": charging, "warned": warned or low}
+    if new != battery:
+        battery = new
+        with open(BATTERY_FILE + ".tmp", "w") as f:
+            json.dump(new, f)
+        os.replace(BATTERY_FILE + ".tmp", BATTERY_FILE)
+    if low and not warned:
+        log(f"mouse battery low: {level}%")
+        noctalia("osd-show", json.dumps({"icon": "battery-1", "value": f"Mouse {level}%",
+                                         "progress": level / 100}))
+
+
+def forget_battery():
+    global battery
+    battery = None
+    if os.path.exists(BATTERY_FILE):
+        os.remove(BATTERY_FILE)
+
+
+def find_device():
+    for h in glob.glob("/sys/class/hidraw/*"):
+        try:
+            if DEVICE in open(h + "/device/uevent").read() and \
+               open(h + "/device/report_descriptor", "rb").read(3) == STATUS_INTERFACE:
+                return "/dev/" + os.path.basename(h)
+        except OSError:
+            pass
+
+
+def grab_volume_keys():
+    """The knob also sends normal volume keys. Hold them so only our action runs;
+    the kernel releases them if this program stops, and the knob works as before."""
+    for e in glob.glob("/sys/class/input/event*"):
+        try:
+            if open(e + "/device/name").read().strip().endswith("W1 Consumer Control"):
+                fd = os.open("/dev/input/" + os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK)
+                fcntl.ioctl(fd, 0x40044590, 1)  # EVIOCGRAB
+                return fd
+        except OSError as err:
+            log("volume keys not held:", err)
+    return None
+
+
+def run_action(button):
+    log("button:", button)
+    try:
+        ACTIONS[button]()
+    except Exception as e:
+        log("error:", e)
+
+
+def listen(path):
+    fd = os.open(path, os.O_RDONLY)
+    keys = grab_volume_keys()
+    log("listening on", path)
+    last = {}
+    held_stop = None  # time at which a waiting STOP becomes real
+    try:
+        while True:
+            ready = select.select([fd] if keys is None else [fd, keys], [], [],
+                                  None if held_stop is None else
+                                  max(0, held_stop - time.monotonic()))[0]
+            if held_stop is not None and fd not in ready and time.monotonic() >= held_stop:
+                held_stop = None
+                run_action("STOP")
+            if keys in ready:
+                os.read(keys, 4096)  # discard
+            if fd not in ready:
+                continue
+            d = os.read(fd, 64)
+            if len(d) < 10 or d[0] != REPORT_ID:
+                continue
+            try:
+                battery_report(d[1])
+            except Exception as e:
+                log("battery:", e)
+            button = BUTTONS.get(d[9]) if d[8] == 0x5A else None
+            if not button:
+                continue  # periodic status
+            now = time.monotonic()
+            if now - last.get(button, 0) > DEBOUNCE.get(button, DEFAULT_DEBOUNCE):
+                if held_stop is not None:
+                    held_stop = None
+                    if button.startswith("KNOB"):
+                        log("ignored false STOP from knob")
+                    else:
+                        run_action("STOP")
+                if button == "STOP":
+                    held_stop = now + STOP_HOLD
+                else:
+                    run_action(button)
+            last[button] = now
+    except OSError:  # dock unplugged: the bar must not keep an old battery value
+        forget_battery()
+        raise
+    finally:
+        os.close(fd)
+        if keys is not None:
+            os.close(keys)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "listen"
+    if cmd == "deafen":
+        toggle_deafen()
+    elif cmd in ("play", "pause"):
+        play() if cmd == "play" else pause()
+    elif cmd == "next":
+        spotify("Next")
+    elif cmd == "quit":
+        quit_spotify()
+    elif cmd == "grid":
+        grid()
+    elif cmd == "status":
+        print("deafened" if deafen_item()[2] else "not deafened")
+    elif cmd == "listen":
+        while True:
+            path = find_device()
+            if path:
+                try:
+                    listen(path)
+                except OSError as e:
+                    log("device:", e)
+            time.sleep(2)
+    else:
+        sys.exit(__doc__)
+
+
+main()

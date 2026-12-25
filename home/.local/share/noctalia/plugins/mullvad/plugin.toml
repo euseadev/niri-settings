@@ -1,0 +1,14 @@
+id          = "local/mullvad"
+name        = "Mullvad VPN"
+version     = "1.0.0"
+plugin_api  = 52
+author      = "local"
+license     = "MIT"
+icon        = "shield-lock"
+description = "Mullvad VPN status in the bar: server, location and exit IP."
+tags        = ["vpn", "mullvad", "network"]
+dependencies = ["mullvad"]
+
+[[widget]]
+id    = "status"
+entry = "widget.luau"

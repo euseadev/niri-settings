@@ -1,0 +1,13 @@
+include "./cfg/animation.kdl"
+include "./cfg/autostart.kdl"
+include "./cfg/keybinds.kdl"
+include "./cfg/input.kdl"
+include "./cfg/display.kdl"
+include "./cfg/layout.kdl"
+include "./cfg/rules.kdl"
+include "./cfg/misc.kdl"
+
+// Düzeltilmiş git sürümü (scale<1 iken Steam çökmesi fix #582). Paket 0.8.4+ olunca bu bloğu silebilirsin.
+xwayland-satellite {
+    path "/home/eusea/.local/bin/xwayland-satellite"
+}

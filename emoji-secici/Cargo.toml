@@ -1,0 +1,20 @@
+[package]
+name = "emoji-secici"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = "0.9"
+cairo-rs = "0.21"
+pango = "0.21"
+pangocairo = "0.21"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

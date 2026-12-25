@@ -1,0 +1,50 @@
+id          = "local/agent_bar"
+name        = "Agent Bar"
+version     = "1.0.0"
+plugin_api  = 52
+author      = "local"
+license     = "MIT"
+icon        = "sparkles"
+description = "Shows running Claude Code and Codex sessions in the bar, with their name and an animated status."
+tags        = ["claude", "codex", "ai", "agents"]
+dependencies = ["python3"]
+
+[[widget]]
+id    = "agents"
+entry = "widget.luau"
+hover_highlight = false
+
+  [widget.actions]
+  middle = "none"
+
+  [[widget.setting]]
+  key       = "max_width"
+  type      = "int"
+  label_key = "settings.max_width.label"
+  description_key = "settings.max_width.description"
+  default   = 1020
+  min       = 200
+  max       = 3000
+  step      = 10
+
+  [[widget.setting]]
+  key       = "name_max_width"
+  type      = "int"
+  label_key = "settings.name_max_width.label"
+  default   = 160
+  min       = 40
+  max       = 400
+  step      = 10
+
+  [[widget.setting]]
+  key       = "show_idle"
+  type      = "bool"
+  label_key = "settings.show_idle.label"
+  description_key = "settings.show_idle.description"
+  default   = true
+
+  [[widget.setting]]
+  key       = "show_tool_name"
+  type      = "bool"
+  label_key = "settings.show_tool_name.label"
+  default   = true

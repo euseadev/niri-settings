@@ -1,0 +1,21 @@
+{
+  "state": {
+    "thinking": "Düşünüyor",
+    "tool": "{tool} çalışıyor",
+    "waiting": "Seni bekliyor",
+    "compacting": "Bağlamı sıkıştırıyor",
+    "done": "Bitti",
+    "idle": "Boşta",
+    "error": "Hata"
+  },
+  "tooltip": {
+    "more": "+{count} oturum daha",
+    "hint": "Tıkla: kompakt / detaylı görünüm"
+  },
+  "settings": {
+    "max_width": { "label": "En fazla genişlik (px)", "description": "Oturumlar bu alana sığdırılır; sığmayanlar +N rozetiyle gösterilir" },
+    "name_max_width": { "label": "Oturum adı genişliği (px)" },
+    "show_idle": { "label": "Boştaki oturumları göster", "description": "Kapalıysa yalnızca çalışan ya da bekleyen oturumlar görünür" },
+    "show_tool_name": { "label": "Çalışan aracın adını göster" }
+  }
+}

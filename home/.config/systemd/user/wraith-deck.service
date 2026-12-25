@@ -1,0 +1,10 @@
+[Unit]
+Description=Wraith W1 Control Center buttons (Discord deafen, Spotify)
+
+[Service]
+ExecStart=%h/.local/bin/wraith-deck
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

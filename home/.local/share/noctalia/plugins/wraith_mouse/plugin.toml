@@ -1,0 +1,13 @@
+id          = "local/wraith_mouse"
+name        = "Wraith Mouse"
+version     = "1.0.0"
+plugin_api  = 52
+author      = "local"
+license     = "MIT"
+icon        = "mouse"
+description = "Wraith W1 mouse battery in the bar (data from the wraith-deck service)."
+tags        = ["mouse", "battery", "wraith"]
+
+[[widget]]
+id    = "battery"
+entry = "widget.luau"

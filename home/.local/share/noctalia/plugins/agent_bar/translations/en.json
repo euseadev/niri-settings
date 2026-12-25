@@ -1,0 +1,21 @@
+{
+  "state": {
+    "thinking": "Thinking",
+    "tool": "Running {tool}",
+    "waiting": "Waiting for you",
+    "compacting": "Compacting context",
+    "done": "Done",
+    "idle": "Idle",
+    "error": "Error"
+  },
+  "tooltip": {
+    "more": "+{count} more",
+    "hint": "Click: compact / detailed view"
+  },
+  "settings": {
+    "max_width": { "label": "Max width (px)", "description": "Sessions are fitted into this space; the rest fold into a +N badge" },
+    "name_max_width": { "label": "Session name width (px)" },
+    "show_idle": { "label": "Show idle sessions", "description": "Off: only sessions that are working or waiting are shown" },
+    "show_tool_name": { "label": "Show running tool name" }
+  }
+}

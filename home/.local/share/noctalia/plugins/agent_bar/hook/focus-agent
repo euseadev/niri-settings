@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -S
+# Verilen agent PID'inin calistigi terminal penceresine (niri) odaklanir.
+#   kullanim: focus-agent <pid>
+import json
+import subprocess
+import sys
+
+
+def ancestors(pid):
+    seen = []
+    for _ in range(16):
+        if pid <= 1:
+            break
+        seen.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return seen
+
+
+def main():
+    if len(sys.argv) < 2 or not sys.argv[1].isdigit():
+        return
+    chain = ancestors(int(sys.argv[1]))
+    try:
+        out = subprocess.run(["niri", "msg", "-j", "windows"], capture_output=True, text=True, timeout=3).stdout
+        windows = json.loads(out)
+    except Exception:
+        return
+    by_pid = {w.get("pid"): w for w in windows if w.get("pid")}
+    for pid in chain:
+        w = by_pid.get(pid)
+        if w:
+            subprocess.run(["niri", "msg", "action", "focus-window", "--id", str(w["id"])], timeout=3)
+            return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass

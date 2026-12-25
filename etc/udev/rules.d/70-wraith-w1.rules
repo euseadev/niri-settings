@@ -1,0 +1,4 @@
+# Wraith W1 Control Center: let the logged-in user read the hub buttons
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="093a", ATTRS{idProduct}=="522c", TAG+="uaccess"
+# ...and take over the knob's volume keys (this one media-key node only)
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{id/vendor}=="093a", ATTRS{id/product}=="522c", ATTRS{name}=="*W1 Consumer Control", TAG+="uaccess"

@@ -1,0 +1,139 @@
+#!/usr/bin/env -S python3 -S
+# agent-bar hook: Claude Code / Codex hook olaylarini Noctalia "agent_bar"
+# widget'inin okudugu kucuk durum dosyalarina cevirir.
+#   kullanim: agent-bar-hook claude|codex   (hook JSON'u stdin'den gelir)
+# Dosyalar: $XDG_RUNTIME_DIR/agent-bar/<agent>-<session_id>.json
+# Asla hata vermez ve agent'i bloklamaz: her durumda 0 ile cikar.
+import json
+import os
+import sys
+import time
+
+AGENT_COMMS = {"claude", "codex"}
+
+
+def find_agent_pid():
+    """Hook'u baslatan claude/codex surecini atalar arasinda bul."""
+    pid = os.getppid()
+    for _ in range(10):
+        if pid <= 1:
+            return None
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                comm = f.read().strip()
+            if comm in AGENT_COMMS:
+                return pid
+            with open(f"/proc/{pid}/stat") as f:
+                stat = f.read()
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
+def short(text, n=80):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def tool_detail(tool_input):
+    if not isinstance(tool_input, dict):
+        return ""
+    for key in ("description", "command", "cmd", "file_path", "path", "pattern", "url", "query", "prompt"):
+        val = tool_input.get(key)
+        if isinstance(val, list):
+            val = " ".join(map(str, val))
+        if val:
+            if key in ("file_path", "path"):
+                val = os.path.basename(str(val).rstrip("/")) or val
+            return short(val)
+    return ""
+
+
+def main():
+    agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    sid = str(data.get("session_id") or "")
+    if not sid or "/" in sid:
+        return
+
+    base = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "agent-bar")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    path = os.path.join(base, f"{agent}-{sid}.json")
+    event = str(data.get("hook_event_name") or "")
+
+    if event == "SessionEnd":
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+
+    try:
+        with open(path) as f:
+            prev = json.load(f)
+    except Exception:
+        prev = {}
+
+    now = time.time()
+    st = dict(prev)
+    st["agent"] = agent
+    st["session_id"] = sid
+    st["cwd"] = data.get("cwd") or prev.get("cwd") or ""
+    st["event"] = event
+    st["ts"] = now
+    if not prev.get("pid"):
+        st["pid"] = find_agent_pid()
+
+    if event == "SessionStart":
+        st.update(state="idle", tool="", detail="")
+    elif event == "UserPromptSubmit":
+        st.update(state="thinking", tool="", detail="", started=now)
+        if data.get("prompt"):
+            st["prompt"] = short(data["prompt"], 120)
+    elif event == "PreToolUse":
+        st.update(state="tool", tool=str(data.get("tool_name") or ""), detail=tool_detail(data.get("tool_input")))
+        st.setdefault("started", now)
+    elif event in ("PostToolUse", "PostToolUseFailure", "PostCompact", "SubagentStop"):
+        if prev.get("state") not in ("done", "idle"):
+            st.update(state="thinking", tool="", detail="")
+    elif event == "PermissionRequest":
+        st.update(state="waiting", tool=str(data.get("tool_name") or prev.get("tool") or ""))
+    elif event == "Notification":
+        kind = str(data.get("notification_type") or "")
+        msg = str(data.get("message") or "")
+        if kind == "idle_prompt":
+            if prev.get("state") not in ("done",):
+                st.update(state="idle", tool="", detail="")
+        elif kind in ("permission_prompt", "elicitation_dialog") or "permission" in msg.lower():
+            st.update(state="waiting", detail=short(msg))
+        else:
+            return  # bilgilendirme bildirimleri durumu degistirmez
+    elif event == "PreCompact":
+        st.update(state="compacting", tool="", detail="")
+    elif event == "Stop":
+        st.update(state="done", tool="", detail="", done_at=now)
+        st.pop("started", None)
+    elif event == "StopFailure":
+        st.update(state="error", tool="", detail=short(data.get("error") or data.get("message") or ""), done_at=now)
+        st.pop("started", None)
+    else:
+        return
+
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

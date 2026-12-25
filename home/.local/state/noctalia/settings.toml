@@ -1,0 +1,94 @@
+config_version = 20
+
+[hot_corners]
+enabled = true
+
+[idle]
+behavior_order = [ "lock", "screen-off", "lock-and-suspend", "idle-behavior" ]
+
+    [idle.behavior.idle-behavior]
+    action = "command"
+    enabled = false
+    timeout = 600.0
+
+    [idle.behavior.lock]
+    action = "lock"
+    enabled = false
+    timeout = 600.0
+
+    [idle.behavior.lock-and-suspend]
+    action = "lock_and_suspend"
+    enabled = false
+    timeout = 900.0
+
+    [idle.behavior.screen-off]
+    action = "screen_off"
+    enabled = false
+    timeout = 660.0
+
+[lockscreen_widgets]
+enabled = false
+schema_version = 2
+widget_order = [ "lockscreen-login-box@HDMI-A-2" ]
+
+    [lockscreen_widgets.grid]
+    cell_size = 16
+    major_interval = 4
+    visible = true
+
+    [lockscreen_widgets.widget."lockscreen-login-box@HDMI-A-2"]
+    box_height = 196.0
+    box_width = 810.0
+    cx = 1280.0
+    cy = 1197.3333740234375
+    output = "HDMI-A-2"
+    placement_height = 1440.0
+    placement_width = 2560.0
+    rotation = 0.0
+    type = "login_box"
+
+        [lockscreen_widgets.widget."lockscreen-login-box@HDMI-A-2".settings]
+        background_color = "surface_container"
+        background_opacity = 0.88
+        background_radius = 12.0
+        center_password_text = false
+        input_opacity = 1.0
+        input_radius = 6.0
+        layout = "regular"
+        show_caps_lock = true
+        show_keyboard_layout = true
+        show_login_button = true
+        show_media = true
+        show_media_controls = true
+        show_password_reveal = true
+        show_session_buttons = true
+        show_unlock_hint = true
+        show_weather = true
+
+[osd.kinds]
+caffeine = false
+
+[plugins]
+enabled = [ "local/agent_bar", "local/mullvad", "local/wraith_mouse" ]
+
+[shell]
+clipboard_history_max_entries = 1000
+
+    [shell.panel]
+    control_center_placement = "attached"
+
+[theme]
+builtin = "Noctalia"
+community_palette = "Oxocarbon"
+shell_mode = "dark"
+source = "wallpaper"
+wallpaper_scheme = "m3-monochrome"
+
+[wallpaper.default]
+path = "/home/eusea/Resimler/Duvar Kağıtları/Siyah Beyaz/05b Tokyo Gecesi - Yağlı Boya.png"
+
+[wallpaper.last]
+path = "/home/eusea/Resimler/Duvar Kağıtları/Siyah Beyaz/05b Tokyo Gecesi - Yağlı Boya.png"
+
+[wallpaper.monitors.HDMI-A-2]
+path = "/home/eusea/Resimler/Duvar Kağıtları/Siyah Beyaz/05b Tokyo Gecesi - Yağlı Boya.png"

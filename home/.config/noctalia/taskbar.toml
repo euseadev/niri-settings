@@ -1,0 +1,46 @@
+[bar]
+order = ["default", "taskbar"]
+
+[bar.default]
+position = "top"
+thickness = 24
+margin_ends = 0
+margin_edge = 0
+padding = 10
+widget_spacing = 6
+radius = 0
+font_scale = 0.9
+background_opacity = 0.76
+compositor_blur = true
+shadow = false
+start = ["workspaces", "local/agent_bar:agents"]
+center = ["launcher", "clock"]
+end = ["local/mullvad:status", "local/wraith_mouse:battery", "keyboard_layout", "tray", "network", "volume", "notifications", "control-center", "session"]
+
+[bar.taskbar]
+position = "bottom"
+auto_hide = true
+auto_hide_delay_ms = 250
+show_on_workspace_switch = false
+reserve_space = false
+thickness = 50
+margin_ends = "32%"
+margin_edge = 14
+padding = 18
+radius = 25
+background_opacity = 0.56
+compositor_blur = true
+border = "#FFFFFF50"
+border_width = 1.0
+shadow = true
+start = []
+center = ["taskbar"]
+end = []
+
+[widget.taskbar]
+show_window_title = true
+window_title_max_width = 150
+taskbar_max_width = 750
+icon_scale = 1.15
+item_spacing = 12
+inactive_opacity = 0.88
